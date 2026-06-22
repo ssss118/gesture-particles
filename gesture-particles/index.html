@@ -1,0 +1,637 @@
+﻿<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>手势识别粒子系统</title>
+    <style>
+        * {
+            margin: 0;
+            padding: 0;
+            box-sizing: border-box;
+        }
+
+        body {
+            display: flex;
+            justify-content: center;
+            align-items: center;
+            min-height: 100vh;
+            background: linear-gradient(135deg, #0a0a1a 0%, #1a1a3e 50%, #0d1b2a 100%);
+            font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+            overflow: hidden;
+        }
+
+        .container {
+            display: flex;
+            gap: 20px;
+            padding: 20px;
+        }
+
+        .video-container, .particle-container {
+            position: relative;
+            border-radius: 15px;
+            background: rgba(20, 20, 40, 0.6);
+            border: 1px solid rgba(255, 255, 255, 0.1);
+            box-shadow: 0 10px 40px rgba(0, 0, 0, 0.5);
+            padding: 15px;
+        }
+
+        .title {
+            position: absolute;
+            top: -30px;
+            left: 50%;
+            transform: translateX(-50%);
+            color: #fff;
+            font-size: 18px;
+            font-weight: 600;
+            text-shadow: 0 2px 10px rgba(100, 150, 255, 0.5);
+        }
+
+        #webcam {
+            display: block;
+            width: 320px;
+            height: 240px;
+            transform: scaleX(-1);
+            border-radius: 10px;
+        }
+
+        #canvas {
+            position: absolute;
+            top: 15px;
+            left: 15px;
+            width: 320px;
+            height: 240px;
+            transform: scaleX(-1);
+            pointer-events: none;
+        }
+
+        #particleCanvas {
+            display: block;
+            width: 1000px;
+            height: 700px;
+            background:
+                radial-gradient(circle at 22% 18%, rgba(0, 224, 255, 0.12), transparent 28%),
+                radial-gradient(circle at 78% 72%, rgba(255, 182, 70, 0.10), transparent 26%),
+                linear-gradient(145deg, #080915 0%, #14101d 46%, #060711 100%);
+            border-radius: 10px;
+        }
+
+        .info-panel {
+            position: absolute;
+            top: 20px;
+            left: 20px;
+            padding: 8px 12px;
+            background: rgba(0, 0, 0, 0.7);
+            border-radius: 8px;
+            color: #fff;
+            font-size: 12px;
+        }
+
+        .status {
+            display: flex;
+            align-items: center;
+            gap: 6px;
+            margin-top: 4px;
+        }
+
+        .status-dot {
+            width: 8px;
+            height: 8px;
+            border-radius: 50%;
+            background: #ff4444;
+        }
+
+        .status-dot.active {
+            background: #00ff88;
+        }
+
+        .gesture-display {
+            position: absolute;
+            top: 20px;
+            right: 20px;
+            padding: 8px 16px;
+            background: rgba(0, 0, 0, 0.7);
+            border-radius: 15px;
+            color: #fff;
+            font-size: 14px;
+            font-weight: 600;
+            transition: all 0.3s ease;
+        }
+
+        .gesture-display.open {
+            background: #00ff88;
+            color: #000;
+        }
+
+        .gesture-display.closed {
+            background: #ff6b6b;
+        }
+
+        .instructions {
+            position: fixed;
+            bottom: 20px;
+            left: 50%;
+            transform: translateX(-50%);
+            color: rgba(255, 255, 255, 0.7);
+            font-size: 13px;
+            text-align: center;
+        }
+    </style>
+</head>
+<body>
+    <div class="container">
+        <div class="video-container">
+            <div class="title">摄像头画面</div>
+            <div class="info-panel">
+                <div>手势识别状态</div>
+                <div class="status">
+                    <div class="status-dot" id="statusDot"></div>
+                    <span id="statusText">初始化中...</span>
+                </div>
+            </div>
+            <div class="gesture-display" id="gestureDisplay">检测中</div>
+            <video id="webcam" autoplay playsinline></video>
+            <canvas id="canvas"></canvas>
+        </div>
+
+        <div class="particle-container">
+            <div class="title">粒子效果</div>
+            <canvas id="particleCanvas" width="1000" height="700"></canvas>
+        </div>
+
+        <div class="instructions">
+            🖐️ 手掌张开 → 粒子分散 | ✊ 手掌闭合 → 粒子聚团
+        </div>
+    </div>
+
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/camera_utils/camera_utils.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/hands/hands.js"></script>
+
+    <script>
+        // ============ 高性能粒子系统 ============
+        const canvas = document.getElementById('particleCanvas');
+        const ctx = canvas.getContext('2d');
+        const W = canvas.width;
+        const H = canvas.height;
+
+        // 粒子数量
+        const PARTICLE_COUNT = 800;
+        const STAR_COUNT = 90;
+
+        // 粒子数据
+        const px = new Float32Array(PARTICLE_COUNT);
+        const py = new Float32Array(PARTICLE_COUNT);
+        const vx = new Float32Array(PARTICLE_COUNT);
+        const vy = new Float32Array(PARTICLE_COUNT);
+        const size = new Float32Array(PARTICLE_COUNT);
+        const hue = new Float32Array(PARTICLE_COUNT);
+        const alpha = new Float32Array(PARTICLE_COUNT);
+
+        // 爱心目标位置（预计算） - 使用更简单的爱心方程
+        const heartX = new Float32Array(PARTICLE_COUNT);
+        const heartY = new Float32Array(PARTICLE_COUNT);
+        const heartZ = new Float32Array(PARTICLE_COUNT);
+        const outlineX = new Float32Array(220);
+        const outlineY = new Float32Array(220);
+        const innerX = new Float32Array(160);
+        const innerY = new Float32Array(160);
+        const starX = new Float32Array(STAR_COUNT);
+        const starY = new Float32Array(STAR_COUNT);
+        const starSize = new Float32Array(STAR_COUNT);
+        const starPhase = new Float32Array(STAR_COUNT);
+
+        // 生成爱心形状的点
+        function generateHeartPoints() {
+            const centerX = W / 2;
+            const centerY = H / 2;
+            const heartSize = 300; // 爱心大小
+
+            for (let i = 0; i < PARTICLE_COUNT; i++) {
+                // 使用经典爱心参数方程
+                const t = Math.random() * Math.PI * 2;
+                const sinT = Math.sin(t);
+                const cosT = Math.cos(t);
+                const cos2t = Math.cos(2 * t);
+                const cos3t = Math.cos(3 * t);
+                const cos4t = Math.cos(4 * t);
+                const x = 16 * sinT * sinT * sinT;
+                const y = -(13 * cosT - 5 * cos2t - 2 * cos3t - cos4t);
+
+                // 缩放并放置在画布中心
+                const scale = heartSize * 0.05;
+                heartX[i] = centerX + x * scale;
+                heartY[i] = centerY + y * scale;
+                const volume = 1 - Math.min(1, Math.abs(x) / 18 + Math.abs(y) / 22);
+                heartZ[i] = (Math.random() - 0.5) * (80 + volume * 130);
+
+                // 初始位置在爱心内部
+                px[i] = Math.random() * W;
+                py[i] = Math.random() * H;
+                vx[i] = (Math.random() - 0.5) * 2;
+                vy[i] = (Math.random() - 0.5) * 2;
+                size[i] = Math.random() * 2.0 + 0.55;
+                hue[i] = Math.random() * 22 + 344; // 更集中在玫红到暖红
+                alpha[i] = Math.random() * 0.22 + 0.35;
+            }
+
+            for (let i = 0; i < outlineX.length; i++) {
+                const t = (i / outlineX.length) * Math.PI * 2;
+                const sinT = Math.sin(t);
+                const cosT = Math.cos(t);
+                const cos2t = Math.cos(2 * t);
+                const cos3t = Math.cos(3 * t);
+                const cos4t = Math.cos(4 * t);
+                const x = 16 * sinT * sinT * sinT;
+                const y = -(13 * cosT - 5 * cos2t - 2 * cos3t - cos4t);
+                const scale = heartSize * 0.062;
+                outlineX[i] = centerX + x * scale;
+                outlineY[i] = centerY + y * scale;
+            }
+
+            for (let i = 0; i < innerX.length; i++) {
+                const t = (i / innerX.length) * Math.PI * 2;
+                const sinT = Math.sin(t);
+                const cosT = Math.cos(t);
+                const cos2t = Math.cos(2 * t);
+                const cos3t = Math.cos(3 * t);
+                const cos4t = Math.cos(4 * t);
+                const x = 16 * sinT * sinT * sinT;
+                const y = -(13 * cosT - 5 * cos2t - 2 * cos3t - cos4t);
+                const scale = heartSize * 0.044;
+                innerX[i] = centerX + x * scale;
+                innerY[i] = centerY + y * scale + 8;
+            }
+
+            for (let i = 0; i < STAR_COUNT; i++) {
+                starX[i] = Math.random() * W;
+                starY[i] = Math.random() * H;
+                starSize[i] = Math.random() * 1.8 + 0.4;
+                starPhase[i] = Math.random() * Math.PI * 2;
+            }
+        }
+
+        generateHeartPoints();
+
+        // 脉动效果变量
+        let pulseTime = 0;
+
+        // 手部状态
+        let handX = W / 2;
+        let handY = H / 2;
+        let prevHandX = W / 2;
+        let prevHandY = H / 2;
+        let gestureState = 'closed';
+        let gestureBlend = 1;
+        let gestureEnergy = 0;
+
+        // 更新粒子
+        function updateParticles() {
+            const hasHand = handX > 0 && handY > 0;
+            const handVx = handX - prevHandX;
+            const handVy = handY - prevHandY;
+            const time = Date.now() * 0.001;
+            pulseTime += 0.03;
+
+            const targetBlend = gestureState === 'open' ? 0 : 1;
+            gestureBlend += (targetBlend - gestureBlend) * 0.08;
+
+            for (let i = 0; i < PARTICLE_COUNT; i++) {
+                const dx = px[i] - handX;
+                const dy = py[i] - handY;
+                const dist = Math.sqrt(dx * dx + dy * dy);
+
+                if (gestureBlend > 0.55) {
+                    // 聚成带深度的 3D 爱心形状
+                    const heartCenterX = W / 2;
+                    const heartCenterY = H / 2;
+                    const rotY = Math.sin(pulseTime * 0.42) * 0.36;
+                    const rotX = Math.cos(pulseTime * 0.34) * 0.12;
+                    const localX = heartX[i] - heartCenterX;
+                    const localY = heartY[i] - heartCenterY;
+                    const localZ = heartZ[i];
+                    const rotatedX = localX * Math.cos(rotY) + localZ * Math.sin(rotY);
+                    const rotatedZ = -localX * Math.sin(rotY) + localZ * Math.cos(rotY);
+                    const rotatedY = localY * Math.cos(rotX) - rotatedZ * Math.sin(rotX);
+                    const depth = Math.max(-180, Math.min(180, rotatedZ));
+                    const perspective = 680 / (680 - depth);
+                    const targetX = heartCenterX + rotatedX * perspective;
+                    const targetY = heartCenterY + rotatedY * perspective;
+                    const targetDx = targetX - px[i];
+                    const targetDy = targetY - py[i];
+                    const targetDist = Math.sqrt(targetDx * targetDx + targetDy * targetDy);
+
+                    // 强吸引力，让粒子快速稳定到目标位置
+                    if (targetDist > 0.001) {
+                        const force = targetDist * (0.12 + 0.1 * gestureBlend + 0.04 * Math.sin(time + i * 0.01));
+                        vx[i] = (targetDx / targetDist) * force;
+                        vy[i] = (targetDy / targetDist) * force;
+                    }
+
+                    // 非常缓慢的旋转（几乎静止）
+                    const rx = px[i] - heartCenterX;
+                    const ry = py[i] - heartCenterY;
+
+                    // 轻微旋转和呼吸感，让 3D 心形保持活着的状态
+                    const spin = 0.001 + 0.0015 * gestureBlend;
+                    vx[i] += -ry * spin;
+                    vy[i] += rx * spin;
+
+                    const breathe = 1 + Math.sin(pulseTime + i * 0.03) * (0.012 + 0.018 * gestureBlend);
+                    vx[i] *= breathe;
+                    vy[i] *= breathe;
+
+                } else {
+                    // 张开：从手部位置向外扩散，同时旋转
+
+                    // 排斥力（从手部推开）
+                    if (dist > 0 && dist < 420) {
+                        const force = (1500 + gestureEnergy * 900) / (dist * dist);
+                        vx[i] += (dx / dist) * force;
+                        vy[i] += (dy / dist) * force;
+                    }
+
+                    // 绕手部旋转
+                    if (dist > 20) {
+                        const rotSpeed = (0.01 + gestureEnergy * 0.01) * (1 - dist / 420);
+                        vx[i] += -dy * rotSpeed;
+                        vy[i] += dx * rotSpeed;
+                    }
+
+                    // 随机扰动
+                    vx[i] += (Math.random() - 0.5) * (0.45 + gestureEnergy * 0.45);
+                    vy[i] += (Math.random() - 0.5) * (0.45 + gestureEnergy * 0.45);
+                }
+
+                // 手部移动带动粒子
+                if (hasHand && dist < 200) {
+                    const influence = 1 - dist / 200;
+                    const drag = 0.35 + gestureEnergy * 0.55;
+                    vx[i] += handVx * influence * drag;
+                    vy[i] += handVy * influence * drag;
+                }
+
+                // 物理模拟
+                vy[i] += 0.015; // 微弱重力
+                const friction = gestureBlend > 0.55 ? 0.95 : 0.965;
+                vx[i] *= friction;
+                vy[i] *= friction;
+
+                // 速度限制
+                const speedSq = vx[i] * vx[i] + vy[i] * vy[i];
+                if (speedSq > 80) {
+                    const speed = Math.sqrt(speedSq);
+                    vx[i] = (vx[i] / speed) * 9;
+                    vy[i] = (vy[i] / speed) * 9;
+                }
+
+                // 更新位置
+                px[i] += vx[i];
+                py[i] += vy[i];
+
+                // 不需要边界碰撞，粒子自由移动
+            }
+
+            prevHandX = handX;
+            prevHandY = handY;
+        }
+
+        // 绘制粒子
+        function drawParticles() {
+            // 清除画布（半透明实现拖尾）
+            ctx.fillStyle = 'rgba(8, 8, 18, 0.12)';
+            ctx.fillRect(0, 0, W, H);
+
+            ctx.save();
+            ctx.globalCompositeOperation = 'source-over';
+
+            // 背景星点，增加空间感
+            const time = Date.now() * 0.001;
+            for (let i = 0; i < STAR_COUNT; i++) {
+                const twinkle = 0.45 + 0.55 * Math.sin(time * 1.8 + starPhase[i]);
+                ctx.beginPath();
+                ctx.fillStyle = `rgba(255, 255, 255, ${0.08 + twinkle * 0.28})`;
+                ctx.arc(starX[i], starY[i], starSize[i], 0, Math.PI * 2);
+                ctx.fill();
+            }
+
+            // 环境光场：只营造空间，不预先画出爱心轮廓
+            const sweep = (Math.sin(pulseTime * 0.8) + 1) * 0.5;
+            const stageGlow = ctx.createRadialGradient(W * (0.32 + sweep * 0.36), H * 0.38, 20, W / 2, H / 2, 520);
+            stageGlow.addColorStop(0, `rgba(255, 90, 150, ${0.12 + gestureBlend * 0.06})`);
+            stageGlow.addColorStop(0.38, `rgba(0, 220, 255, ${0.05 + gestureEnergy * 0.06})`);
+            stageGlow.addColorStop(1, 'rgba(0, 0, 0, 0)');
+            ctx.fillStyle = stageGlow;
+            ctx.fillRect(0, 0, W, H);
+
+            ctx.save();
+            ctx.globalAlpha = 0.18 + gestureEnergy * 0.22;
+            ctx.strokeStyle = gestureState === 'open' ? 'rgba(100, 255, 210, 0.55)' : 'rgba(255, 150, 190, 0.42)';
+            ctx.lineWidth = 1.2;
+            for (let i = 0; i < 7; i++) {
+                const y = H * (0.18 + i * 0.105) + Math.sin(pulseTime + i) * 10;
+                ctx.beginPath();
+                ctx.moveTo(120, y);
+                ctx.bezierCurveTo(330, y - 40, 650, y + 42, 900, y - 16);
+                ctx.stroke();
+            }
+            ctx.restore();
+
+            ctx.save();
+            ctx.globalAlpha = 0.26 + gestureEnergy * 0.35;
+            ctx.strokeStyle = gestureState === 'open' ? 'rgba(130, 255, 220, 0.65)' : 'rgba(255, 170, 205, 0.55)';
+            ctx.lineWidth = 1.5;
+            const ringBase = 32 + gestureEnergy * 42;
+            for (let i = 0; i < 3; i++) {
+                ctx.beginPath();
+                ctx.arc(handX, handY, ringBase + i * 24 + Math.sin(pulseTime * 2 + i) * 5, 0, Math.PI * 2);
+                ctx.stroke();
+            }
+            ctx.restore();
+
+            // 绘制粒子（带发光效果）
+            ctx.save();
+            ctx.globalCompositeOperation = 'lighter';
+            for (let i = 0; i < PARTICLE_COUNT; i++) {
+                const rotY = Math.sin(pulseTime * 0.42) * 0.36;
+                const localX = heartX[i] - W / 2;
+                const depth = -localX * Math.sin(rotY) + heartZ[i] * Math.cos(rotY);
+                const depthRatio = gestureBlend > 0.55 ? Math.max(0, Math.min(1, (depth + 150) / 300)) : 0.45;
+                const s = size[i] * (0.75 + depthRatio * 0.65);
+                const h = hue[i] + (gestureBlend > 0.55 ? depthRatio * 16 + Math.sin(pulseTime + i * 0.02) * 5 : 0);
+                const a = alpha[i] * (0.58 + gestureBlend * 0.16 + depthRatio * 0.32);
+                const pulse = 1 + Math.sin(pulseTime * 2.0 + i * 0.11) * (0.03 + gestureBlend * 0.035);
+
+                // 发光效果
+                const gradient = ctx.createRadialGradient(px[i], py[i], 0, px[i], py[i], s * 1.7 * pulse);
+                gradient.addColorStop(0, `hsla(${h}, 100%, ${86 + depthRatio * 10}%, ${Math.min(1, a + 0.06)})`);
+                gradient.addColorStop(0.58, `hsla(${h}, 92%, 58%, ${a * 0.22})`);
+                gradient.addColorStop(1, `hsla(${h}, 80%, 35%, 0)`);
+                ctx.beginPath();
+                ctx.arc(px[i], py[i], s * 1.7 * pulse, 0, Math.PI * 2);
+                ctx.fillStyle = gradient;
+                ctx.fill();
+
+                // 粒子本体
+                ctx.beginPath();
+                ctx.arc(px[i], py[i], s * pulse, 0, Math.PI * 2);
+                ctx.fillStyle = `hsla(${h}, 96%, ${62 + depthRatio * 28}%, ${a})`;
+                ctx.fill();
+            }
+            ctx.restore();
+
+            // 绘制手部指示器
+            ctx.beginPath();
+            ctx.arc(handX, handY, 6, 0, Math.PI * 2);
+            ctx.fillStyle = gestureState === 'open' ? '#8fffd2' : '#ff9bc0';
+            ctx.fill();
+
+            // 手部光晕
+            ctx.beginPath();
+            ctx.arc(handX, handY, 15, 0, Math.PI * 2);
+            ctx.strokeStyle = gestureState === 'open' ? 'rgba(143, 255, 210, 0.35)' : 'rgba(255, 155, 192, 0.35)';
+            ctx.lineWidth = 2;
+            ctx.stroke();
+
+            ctx.restore();
+        }
+        // 动画循环
+        function animate() {
+            updateParticles();
+            drawParticles();
+            requestAnimationFrame(animate);
+        }
+
+        animate();
+
+        // ============ 手势识别 ============
+        const statusDot = document.getElementById('statusDot');
+        const statusText = document.getElementById('statusText');
+        const gestureDisplay = document.getElementById('gestureDisplay');
+        let currentGesture = 'closed';
+        let gestureConfidence = 0;
+
+        function onResults(results) {
+            if (results.multiHandLandmarks && results.multiHandLandmarks.length > 0) {
+                statusDot.classList.add('active');
+                statusText.textContent = '手已检测到';
+
+                const hand = results.multiHandLandmarks[0];
+                const wrist = hand[0];
+                const middleBase = hand[9];
+                const centerX = (wrist.x + middleBase.x) / 2;
+                const centerY = (wrist.y + middleBase.y) / 2;
+
+                // 镜像坐标
+                handX = (1 - centerX) * W;
+                handY = centerY * H;
+
+                // 检测手势
+                const tips = [8, 12, 16, 20];
+                const pips = [6, 10, 14, 18];
+                let extended = 0;
+
+                for (let i = 0; i < tips.length; i++) {
+                    if (hand[tips[i]].y < hand[pips[i]].y) extended++;
+                }
+
+                // 拇指
+                if (Math.abs(hand[4].x - hand[2].x) > Math.abs(hand[3].x - hand[2].x)) extended++;
+
+                const newGesture = extended >= 4 ? 'open' : 'closed';
+                gestureEnergy = extended / 5;
+
+                if (newGesture !== currentGesture) {
+                    gestureConfidence++;
+                    if (gestureConfidence >= 2) {
+                        currentGesture = newGesture;
+                        gestureDisplay.className = 'gesture-display ' + newGesture;
+                        gestureDisplay.textContent = newGesture === 'open' ? '🖐️ 张开' : '✊ 闭合';
+                        gestureConfidence = 0;
+                    }
+                }
+
+                // 平滑控制：让手势不是只有开/合两档
+                gestureState = newGesture;
+                gestureBlend += ((newGesture === 'open' ? 0 : 1) - gestureBlend) * 0.18;
+
+                // 绘制手部骨架
+                drawHand(hand);
+            } else {
+                statusDot.classList.remove('active');
+                statusText.textContent = '未检测到手';
+                gestureDisplay.className = 'gesture-display';
+                gestureDisplay.textContent = '检测中';
+                gestureEnergy *= 0.95;
+            }
+        }
+
+        function drawHand(landmarks) {
+            const canvasEl = document.getElementById('canvas');
+            const handCtx = canvasEl.getContext('2d');
+            canvasEl.width = 320;
+            canvasEl.height = 240;
+
+            handCtx.clearRect(0, 0, 320, 240);
+
+            const connections = [
+                [0,1],[1,2],[2,3],[3,4],
+                [0,5],[5,6],[6,7],[7,8],
+                [0,9],[9,10],[10,11],[11,12],
+                [0,13],[13,14],[14,15],[15,16],
+                [0,17],[17,18],[18,19],[19,20],
+                [5,9],[9,13],[13,17]
+            ];
+
+            handCtx.strokeStyle = '#00ff88';
+            handCtx.lineWidth = 1.5;
+
+            for (const [a, b] of connections) {
+                handCtx.beginPath();
+                handCtx.moveTo(landmarks[a].x * 320, landmarks[a].y * 240);
+                handCtx.lineTo(landmarks[b].x * 320, landmarks[b].y * 240);
+                handCtx.stroke();
+            }
+
+            for (let i = 0; i < landmarks.length; i++) {
+                handCtx.beginPath();
+                handCtx.arc(landmarks[i].x * 320, landmarks[i].y * 240, 3, 0, Math.PI * 2);
+                handCtx.fillStyle = [4,8,12,16,20].includes(i) ? '#ff6b6b' : '#00ff88';
+                handCtx.fill();
+            }
+        }
+
+        // 初始化
+        const hands = new Hands({
+            locateFile: (file) => `https://cdn.jsdelivr.net/npm/@mediapipe/hands/${file}`
+        });
+
+        hands.setOptions({
+            maxNumHands: 1,
+            modelComplexity: 0,
+            minDetectionConfidence: 0.6,
+            minTrackingConfidence: 0.6
+        });
+
+        hands.onResults(onResults);
+
+        const video = document.getElementById('webcam');
+        const camera = new Camera(video, {
+            onFrame: async () => { await hands.send({ image: video }); },
+            width: 320,
+            height: 240
+        });
+
+        camera.start()
+            .then(() => console.log('摄像头已启动'))
+            .catch(err => {
+                console.error(err);
+                statusText.textContent = '摄像头错误';
+            });
+    </script>
+</body>
+</html>
+
+
+
+
+
